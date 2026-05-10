@@ -28,6 +28,19 @@ const PackageTarget = enum {
 
 const default_zero_native_path = "../..";
 const app_exe_name = "next";
+const default_msvc_include_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/include";
+const default_windows_ucrt_include_path = "C:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/ucrt";
+const default_windows_um_include_path = "C:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/um";
+const default_windows_shared_include_path = "C:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/shared";
+const default_msvc_cl_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/cl.exe";
+const default_msvc_lib_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/lib/x64";
+const default_windows_ucrt_lib_path = "C:/Program Files (x86)/Windows Kits/10/lib/10.0.26100.0/ucrt/x64";
+const default_windows_um_lib_path = "C:/Program Files (x86)/Windows Kits/10/lib/10.0.26100.0/um/x64";
+const default_msvc_msvcprt_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/lib/x64/msvcprt.lib";
+const default_msvc_msvcrt_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/lib/x64/msvcrt.lib";
+const default_msvc_oldnames_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/lib/x64/oldnames.lib";
+const default_msvc_vcruntime_path = "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/lib/x64/vcruntime.lib";
+const default_windows_ucrt_path = "C:/Program Files (x86)/Windows Kits/10/lib/10.0.26100.0/ucrt/x64/ucrt.lib";
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -62,6 +75,9 @@ pub fn build(b: *std.Build) void {
     const cef_auto_install = cef_auto_install_override orelse app_web_engine.cef_auto_install;
     if (web_engine == .chromium and selected_platform == .null) {
         @panic("-Dweb-engine=chromium requires -Dplatform=macos, linux, or windows");
+    }
+    if (web_engine == .chromium and selected_platform == .windows and target.result.abi == .gnu) {
+        @panic("-Dweb-engine=chromium on Windows requires -Dtarget=x86_64-windows-msvc because CEF distributes MSVC import libraries");
     }
 
     const zero_native_mod = zeroNativeModule(b, target, optimize, zero_native_path);
@@ -206,8 +222,8 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
                 const include_arg = b.fmt("-I{s}", .{cef_dir});
                 const define_arg = b.fmt("-DZERO_NATIVE_CEF_DIR=\"{s}\"", .{cef_dir});
                 app_mod.addCSourceFile(.{ .file = zeroNativePath(b, zero_native_path, "src/platform/macos/cef_host.mm"), .flags = &.{ "-fobjc-arc", "-ObjC++", "-std=c++17", "-stdlib=libc++", include_arg, define_arg } });
-                app_mod.addObjectFile(b.path(b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.a", .{cef_dir})));
-                app_mod.addFrameworkPath(b.path(b.fmt("{s}/Release", .{cef_dir})));
+                app_mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.a", .{cef_dir}) });
+                app_mod.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/Release", .{cef_dir}) });
                 app_mod.linkFramework("Chromium Embedded Framework", .{});
                 app_mod.addRPath(.{ .cwd_relative = "@executable_path/Frameworks" });
             },
@@ -234,8 +250,8 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
                 const include_arg = b.fmt("-I{s}", .{cef_dir});
                 const define_arg = b.fmt("-DZERO_NATIVE_CEF_DIR=\"{s}\"", .{cef_dir});
                 app_mod.addCSourceFile(.{ .file = zeroNativePath(b, zero_native_path, "src/platform/linux/cef_host.cpp"), .flags = &.{ "-std=c++17", include_arg, define_arg } });
-                app_mod.addObjectFile(b.path(b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.a", .{cef_dir})));
-                app_mod.addLibraryPath(b.path(b.fmt("{s}/Release", .{cef_dir})));
+                app_mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.a", .{cef_dir}) });
+                app_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/Release", .{cef_dir}) });
                 app_mod.linkSystemLibrary("cef", .{});
                 app_mod.addRPath(.{ .cwd_relative = "$ORIGIN" });
             },
@@ -254,28 +270,82 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
                 exe.step.dependOn(&cef_check.step);
                 const include_arg = b.fmt("-I{s}", .{cef_dir});
                 const define_arg = b.fmt("-DZERO_NATIVE_CEF_DIR=\"{s}\"", .{cef_dir});
-                app_mod.addCSourceFile(.{ .file = zeroNativePath(b, zero_native_path, "src/platform/windows/cef_host.cpp"), .flags = &.{ "-std=c++17", include_arg, define_arg } });
-                app_mod.addObjectFile(b.path(b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.lib", .{cef_dir})));
-                app_mod.addLibraryPath(b.path(b.fmt("{s}/Release", .{cef_dir})));
+                                if (target.result.abi != .gnu) {
+                    const cef_host_obj = compileWindowsCefHostMsvc(b, zero_native_path, cef_dir);
+                    app_mod.addObjectFile(cef_host_obj);
+                    app_mod.addLibraryPath(.{ .cwd_relative = default_msvc_lib_path });
+                    app_mod.addLibraryPath(.{ .cwd_relative = default_windows_ucrt_lib_path });
+                    app_mod.addLibraryPath(.{ .cwd_relative = default_windows_um_lib_path });
+                    app_mod.addObjectFile(.{ .cwd_relative = default_msvc_msvcprt_path });
+                    app_mod.addObjectFile(.{ .cwd_relative = default_msvc_msvcrt_path });
+                    app_mod.addObjectFile(.{ .cwd_relative = default_msvc_oldnames_path });
+                    app_mod.addObjectFile(.{ .cwd_relative = default_msvc_vcruntime_path });
+                    app_mod.addObjectFile(.{ .cwd_relative = default_windows_ucrt_path });
+                } else {
+                    app_mod.addCSourceFile(.{ .file = zeroNativePath(b, zero_native_path, "src/platform/windows/cef_host.cpp"), .flags = &.{ "-std=c++17", include_arg, define_arg } });
+                }
+                app_mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libcef_dll_wrapper/libcef_dll_wrapper.lib", .{cef_dir}) });
+                app_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/Release", .{cef_dir}) });
             },
         }
-        app_mod.linkSystemLibrary("c", .{});
-        app_mod.linkSystemLibrary("c++", .{});
+        if (target.result.abi == .gnu) {
+            app_mod.linkSystemLibrary("c", .{});
+            app_mod.linkSystemLibrary("c++", .{});
+        }
         app_mod.linkSystemLibrary("user32", .{});
         app_mod.linkSystemLibrary("ole32", .{});
         app_mod.linkSystemLibrary("shell32", .{});
-        if (web_engine == .chromium) app_mod.linkSystemLibrary("libcef", .{});
+        if (web_engine == .chromium) {
+            if (target.result.abi != .gnu) {
+                app_mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/Release/libcef.lib", .{cef_dir}) });
+            } else {
+                app_mod.linkSystemLibrary("libcef", .{});
+            }
+        }
     }
 }
 
+fn compileWindowsCefHostMsvc(b: *std.Build, zero_native_path: []const u8, cef_dir: []const u8) std.Build.LazyPath {
+    const compile = b.addSystemCommand(&.{
+        default_msvc_cl_path,
+        "/nologo",
+        "/c",
+        "/std:c++17",
+        "/MD",
+        "/GR-",
+        "/EHs-c-",
+        "/DWIN32",
+        "/D_WIN32",
+        "/D_WINDOWS",
+        "/DUNICODE",
+        "/D_UNICODE",
+        "/DNOMINMAX",
+        "/DWIN32_LEAN_AND_MEAN",
+        "/D_HAS_EXCEPTIONS=0",
+        b.fmt("/DZERO_NATIVE_CEF_DIR=\"{s}\"", .{cef_dir}),
+        b.fmt("/I{s}", .{cef_dir}),
+        b.fmt("/I{s}", .{b.pathJoin(&.{ zero_native_path, "src/platform/windows" })}),
+        b.fmt("/I{s}", .{default_msvc_include_path}),
+        b.fmt("/I{s}", .{default_windows_ucrt_include_path}),
+        b.fmt("/I{s}", .{default_windows_um_include_path}),
+        b.fmt("/I{s}", .{default_windows_shared_include_path}),
+    });
+    const obj = compile.addPrefixedOutputFileArg("/Fo", "cef_host.obj");
+    compile.addFileArg(zeroNativePath(b, zero_native_path, "src/platform/windows/cef_host.cpp"));
+    return obj;
+}
 fn addCefRuntimeRunFiles(b: *std.Build, target: std.Build.ResolvedTarget, run: *std.Build.Step.Run, exe: *std.Build.Step.Compile, web_engine: WebEngineOption, cef_dir: []const u8) void {
     if (web_engine != .chromium) return;
+    if (target.result.os.tag == .windows) {
+        run.addPathDir(b.pathJoin(&.{ cef_dir, "Release" }));
+        return;
+    }
     if (target.result.os.tag != .macos) return;
     const copy = b.addSystemCommand(&.{
         "sh", "-c",
         b.fmt(
             \\set -e
-            \\exe="$0"
+            \\exe="const app_exe_name = "next";"
             \\exe_dir="$(dirname "$exe")"
             \\rm -rf "zig-out/Frameworks/Chromium Embedded Framework.framework" "zig-out/bin/Frameworks/Chromium Embedded Framework.framework" ".zig-cache/o/Frameworks/Chromium Embedded Framework.framework" &&
             \\mkdir -p "zig-out/Frameworks" "zig-out/bin/Frameworks" ".zig-cache/o/Frameworks" "$exe_dir" &&
@@ -293,6 +363,19 @@ fn addCefRuntimeRunFiles(b: *std.Build, target: std.Build.ResolvedTarget, run: *
 }
 
 fn addCefCheck(b: *std.Build, target: std.Build.ResolvedTarget, cef_dir: []const u8) *std.Build.Step.Run {
+    if (target.result.os.tag == .windows) {
+        const script = b.fmt(
+            \\if exist "{s}\include\cef_app.h" if exist "{s}\Release\libcef.dll" if exist "{s}\libcef_dll_wrapper\libcef_dll_wrapper.lib" exit /b 0
+            \\echo missing CEF dependency for -Dweb-engine=chromium 1>&2
+            \\echo Expected: 1>&2
+            \\echo   {s}\include\cef_app.h 1>&2
+            \\echo   {s}\Release\libcef.dll 1>&2
+            \\echo   {s}\libcef_dll_wrapper\libcef_dll_wrapper.lib 1>&2
+            \\echo Fix with: zero-native cef install --dir {s} 1>&2
+            \\exit /b 1
+        , .{ cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir });
+        return b.addSystemCommand(&.{ "cmd", "/C", script });
+    }
     const script = switch (target.result.os.tag) {
         .macos => b.fmt(
         \\test -f "{s}/include/cef_app.h" &&
